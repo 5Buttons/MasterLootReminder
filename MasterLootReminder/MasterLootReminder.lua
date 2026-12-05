@@ -192,38 +192,13 @@ function MasterLootReminder:OnInitialize()
         },
     }
     
-    local function InitializeOptions()
-        local success, result = pcall(function()
-            if not CheckLibrary("AceConfigRegistry-3.0") then
-                return false, "AceConfigRegistry-3.0 is missing"
-            end
-            
-            if not CheckLibrary("AceConfig-3.0") then
-                return false, "AceConfig-3.0 is missing"
-            end
-            LibStub("AceConfig-3.0"):RegisterOptionsTable("MasterLootReminder", options)
-            if not CheckLibrary("AceConfigDialog-3.0") then
-                return false, "AceConfigDialog-3.0 is missing"
-            end
-            self.optionsFrame = LibStub("AceConfigDialog-3.0"):AddToBlizOptions("MasterLootReminder", "MasterLootReminder")
-            return true
-        end)
-        
-        if not success then
-            self:Print("Could not initialize MLR: " .. tostring(result))
-            self:Print("Basic slash commands will still work")
-        elseif not result then
-            self:Print("Could not initialize MLR: " .. tostring(result))
-            self:Print("Basic slash commands will still work")
-        else
-            self:Print("MLR initialized successfully")
-        end
-    end
-    
-    if self.ScheduleTimer then
-        self:ScheduleTimer(InitializeOptions, 2)
-    else
-        InitializeOptions()
+    local success, err = pcall(function()
+        LibStub("AceConfig-3.0"):RegisterOptionsTable("MasterLootReminder", options)
+        self.optionsFrame = LibStub("AceConfigDialog-3.0"):AddToBlizOptions("MasterLootReminder", "MasterLootReminder")
+    end)
+    if not success then
+        self:Print("Could not initialize options: " .. tostring(err))
+        self:Print("Basic slash commands will still work")
     end
 end
 
@@ -452,30 +427,26 @@ function MasterLootReminder:PLAYER_TARGET_CHANGED()
     
     if self.db.profile.Enable and inRaid then
         local lootmethod, masterlooter = GetLootMethod()
-        local targetName
-        
+        local unit = "target"
         if UnitIsPlayer("target") or UnitPlayerControlled("target") then
-            targetName = UnitName("targettarget")
-        else
-            targetName = UnitName("target")
+            unit = "targettarget"
         end
+        local targetName = UnitName(unit)
         
+        -- Vashj out of combat means the fight reset (wipe), so phase 3 is over
+        if targetName == "Lady Vashj" and not UnitAffectingCombat(unit) then
+            self.isVashjPhase3 = false
+        end
+
         if targetName and self:IsBoss(targetName) then
-            self:Print("Detected boss: " .. targetName)
-            
-            if self.visible then
-                self:Print("Popup already visible, not showing another")
-            elseif self:IsIgnored(targetName) then
-                self:Print("Boss " .. targetName .. " is on ignore list, not showing popup")
-            else
+            if not self.visible and not self:IsIgnored(targetName) then
                 self.bossName = targetName
-                self:Print("Boss detected and not ignored: " .. self.bossName)
-                
+
                 -- Check if the boss is dead
-                local isDead = UnitIsDead("target")
-                
+                local isDead = UnitIsDead(unit)
+
                 -- Special handling for Lady Vashj
-                if targetName == "Lady Vashj" and not self.isVashjPhase3 then
+                if targetName == "Lady Vashj" and not isDead and not self.isVashjPhase3 then
                     if lootmethod ~= "freeforall" then
                         StaticPopup_Show("MASTERLOOTREMINDER_VASHJ_POPUP")
                     end
@@ -483,10 +454,8 @@ function MasterLootReminder:PLAYER_TARGET_CHANGED()
                 end
                 
                 if isDead and self.db.profile.GroupLoot and lootmethod == "master" then
-                    self:Print("Dead boss detected, showing group loot popup")
                     StaticPopup_Show("MASTERLOOTREMINDER_GROUP_POPUP")
                 elseif not isDead and lootmethod ~= "master" then
-                    self:Print("Live boss detected, showing master loot popup")
                     StaticPopup_Show("MASTERLOOTREMINDER_POPUP")
                 end
             end
@@ -495,8 +464,7 @@ function MasterLootReminder:PLAYER_TARGET_CHANGED()
 end
 
 function MasterLootReminder:CHAT_MSG_MONSTER_YELL(event, message, sender)
-    if string.find(message, "take cover") then
-        self:Print("Vashj Phase 3 detected!")
+    if sender == "Lady Vashj" and message and string.find(message, "take cover") then
         self.isVashjPhase3 = true
         local inRaid = self:GetGroupType()
         
@@ -504,10 +472,7 @@ function MasterLootReminder:CHAT_MSG_MONSTER_YELL(event, message, sender)
             local lootmethod = GetLootMethod()
             
             if lootmethod ~= "master" then
-                self:Print("Showing master loot popup for Vashj Phase 3")
                 StaticPopup_Show("MASTERLOOTREMINDER_VASHJ_PHASE3_POPUP")
-            else
-                self:Print("Already using master loot - no popup needed")
             end
         end
     end
@@ -523,10 +488,11 @@ StaticPopupDialogs["MASTERLOOTREMINDER_POPUP"] = {
     end,
     OnAccept = function()
         SetLootMethod("master", UnitName("player"))
-        MasterLootReminder.visible = false
     end,
     OnCancel = function()
         MasterLootReminder:Ignore(MasterLootReminder.Ignored)
+    end,
+    OnHide = function()
         MasterLootReminder.visible = false
     end,
     timeout = 0,
@@ -543,10 +509,11 @@ StaticPopupDialogs["MASTERLOOTREMINDER_GROUP_POPUP"] = {
     end,
     OnAccept = function()
         SetLootMethod("group")
-        MasterLootReminder.visible = false
     end,
     OnCancel = function()
         MasterLootReminder:Ignore(MasterLootReminder.Ignored)
+    end,
+    OnHide = function()
         MasterLootReminder.visible = false
     end,
     timeout = 0,
@@ -563,10 +530,11 @@ StaticPopupDialogs["MASTERLOOTREMINDER_VASHJ_POPUP"] = {
     end,
     OnAccept = function()
         SetLootMethod("freeforall")
-        MasterLootReminder.visible = false
     end,
     OnCancel = function()
         MasterLootReminder:Ignore(MasterLootReminder.Ignored)
+    end,
+    OnHide = function()
         MasterLootReminder.visible = false
     end,
     timeout = 0,
@@ -583,9 +551,8 @@ StaticPopupDialogs["MASTERLOOTREMINDER_VASHJ_PHASE3_POPUP"] = {
     end,
     OnAccept = function()
         SetLootMethod("master", UnitName("player"))
-        MasterLootReminder.visible = false
     end,
-    OnCancel = function()
+    OnHide = function()
         MasterLootReminder.visible = false
     end,
     timeout = 0,
